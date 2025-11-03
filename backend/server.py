@@ -1,15 +1,18 @@
-from fastapi import FastAPI, APIRouter
+from fastapi import FastAPI, APIRouter, HTTPException, Depends, status
+from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
 from dotenv import load_dotenv
 from starlette.middleware.cors import CORSMiddleware
 from motor.motor_asyncio import AsyncIOMotorClient
 import os
 import logging
 from pathlib import Path
-from pydantic import BaseModel, Field, ConfigDict
-from typing import List
+from pydantic import BaseModel, Field, ConfigDict, EmailStr
+from typing import List, Optional, Dict, Any
 import uuid
-from datetime import datetime, timezone
-
+from datetime import datetime, timezone, timedelta
+import bcrypt
+import jwt
+from bson import ObjectId
 
 ROOT_DIR = Path(__file__).parent
 load_dotenv(ROOT_DIR / '.env')
@@ -19,56 +22,735 @@ mongo_url = os.environ['MONGO_URL']
 client = AsyncIOMotorClient(mongo_url)
 db = client[os.environ['DB_NAME']]
 
-# Create the main app without a prefix
-app = FastAPI()
+# JWT settings
+JWT_SECRET = os.environ.get('JWT_SECRET', 'your-secret-key-change-in-production')
+JWT_ALGORITHM = 'HS256'
+JWT_EXPIRATION_HOURS = 24 * 7  # 7 days
 
-# Create a router with the /api prefix
+security = HTTPBearer()
+
+# Create the main app
+app = FastAPI(title="دفتر المخلّص API")
 api_router = APIRouter(prefix="/api")
 
+# Configure logging
+logging.basicConfig(level=logging.INFO, format='%(asctime)s - %(name)s - %(levelname)s - %(message)s')
+logger = logging.getLogger(__name__)
 
-# Define Models
-class StatusCheck(BaseModel):
-    model_config = ConfigDict(extra="ignore")  # Ignore MongoDB's _id field
+# ==================== Models ====================
+
+class UserBase(BaseModel):
+    email: EmailStr
+    name: str
+    role: str = "agent"  # admin or agent
+    phone: Optional[str] = None
+
+class UserCreate(UserBase):
+    password: str
+
+class UserResponse(UserBase):
+    id: str
+    created_at: datetime
+
+class LoginRequest(BaseModel):
+    email: EmailStr
+    password: str
+
+class LoginResponse(BaseModel):
+    access_token: str
+    user: UserResponse
+
+class ClientBase(BaseModel):
+    name: str
+    phone: Optional[str] = None
+    email: Optional[EmailStr] = None
+    address: Optional[str] = None
+
+class ClientCreate(ClientBase):
+    pass
+
+class ClientResponse(ClientBase):
+    id: str
+    created_by: str
+    created_at: datetime
+
+class CategoryBase(BaseModel):
+    name: str
+    type: str = "main"  # main or sub
+    parent_id: Optional[str] = None
+
+class CategoryCreate(CategoryBase):
+    pass
+
+class CategoryResponse(CategoryBase):
+    id: str
+    created_at: datetime
+
+class LineItemBase(BaseModel):
+    name: str
+    amount: float
+    cost: float
+
+class LineItemCreate(LineItemBase):
+    pass
+
+class LineItemResponse(LineItemBase):
+    id: str
+    operation_id: str
+
+class OperationBase(BaseModel):
+    client_id: str
+    type: str  # وارد or صادر
+    channel: str  # ميناء, مطار, بري
+    status: str = "جديدة"  # جديدة, قيد التنفيذ, مكتملة, غير مكتملة
+    total_amount: float = 0.0
+    cost: float = 0.0
+    other_expenses: float = 0.0
+    advance_payment: float = 0.0
+    notes: Optional[str] = None
+    attachments: Optional[List[str]] = []
+
+class OperationCreate(OperationBase):
+    pass
+
+class OperationResponse(OperationBase):
+    id: str
+    code: str
+    net_profit: float
+    created_by: str
+    created_at: datetime
+    updated_at: datetime
+
+class OperationUpdate(BaseModel):
+    client_id: Optional[str] = None
+    type: Optional[str] = None
+    channel: Optional[str] = None
+    status: Optional[str] = None
+    total_amount: Optional[float] = None
+    cost: Optional[float] = None
+    other_expenses: Optional[float] = None
+    advance_payment: Optional[float] = None
+    notes: Optional[str] = None
+    attachments: Optional[List[str]] = None
+
+class StatusUpdate(BaseModel):
+    status: str
+
+class SettingBase(BaseModel):
+    key: str
+    value: str
+
+class SettingCreate(SettingBase):
+    pass
+
+class SettingResponse(SettingBase):
+    id: str
+
+class DashboardStats(BaseModel):
+    total_operations: int
+    new_operations: int
+    in_progress_operations: int
+    completed_operations: int
+    incomplete_operations: int
+    monthly_profit: float
+    monthly_revenue: float
+
+# ==================== Auth Helpers ====================
+
+def hash_password(password: str) -> str:
+    return bcrypt.hashpw(password.encode('utf-8'), bcrypt.gensalt()).decode('utf-8')
+
+def verify_password(password: str, hashed: str) -> bool:
+    return bcrypt.checkpw(password.encode('utf-8'), hashed.encode('utf-8'))
+
+def create_access_token(user_id: str, email: str) -> str:
+    payload = {
+        'user_id': user_id,
+        'email': email,
+        'exp': datetime.now(timezone.utc) + timedelta(hours=JWT_EXPIRATION_HOURS)
+    }
+    return jwt.encode(payload, JWT_SECRET, algorithm=JWT_ALGORITHM)
+
+def decode_access_token(token: str) -> Dict[str, Any]:
+    try:
+        return jwt.decode(token, JWT_SECRET, algorithms=[JWT_ALGORITHM])
+    except jwt.ExpiredSignatureError:
+        raise HTTPException(status_code=401, detail="انتهت صلاحية الجلسة")
+    except jwt.InvalidTokenError:
+        raise HTTPException(status_code=401, detail="جلسة غير صالحة")
+
+async def get_current_user(credentials: HTTPAuthorizationCredentials = Depends(security)):
+    payload = decode_access_token(credentials.credentials)
+    user = await db.users.find_one({"_id": ObjectId(payload['user_id'])})
+    if not user:
+        raise HTTPException(status_code=401, detail="المستخدم غير موجود")
+    return user
+
+async def get_current_admin(user: dict = Depends(get_current_user)):
+    if user.get('role') != 'admin':
+        raise HTTPException(status_code=403, detail="صلاحية المدير مطلوبة")
+    return user
+
+def generate_operation_code() -> str:
+    import random
+    return f"O-{random.randint(100000, 999999)}"
+
+# ==================== Auth Routes ====================
+
+@api_router.post("/auth/register", response_model=UserResponse)
+async def register(user_data: UserCreate):
+    # Check if user exists
+    existing = await db.users.find_one({"email": user_data.email})
+    if existing:
+        raise HTTPException(status_code=400, detail="البريد الإلكتروني مسجل مسبقاً")
     
-    id: str = Field(default_factory=lambda: str(uuid.uuid4()))
-    client_name: str
-    timestamp: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
-
-class StatusCheckCreate(BaseModel):
-    client_name: str
-
-# Add your routes to the router instead of directly to app
-@api_router.get("/")
-async def root():
-    return {"message": "Hello World"}
-
-@api_router.post("/status", response_model=StatusCheck)
-async def create_status_check(input: StatusCheckCreate):
-    status_dict = input.model_dump()
-    status_obj = StatusCheck(**status_dict)
+    # First user becomes admin
+    users_count = await db.users.count_documents({})
+    role = "admin" if users_count == 0 else user_data.role
     
-    # Convert to dict and serialize datetime to ISO string for MongoDB
-    doc = status_obj.model_dump()
-    doc['timestamp'] = doc['timestamp'].isoformat()
+    user_dict = {
+        "email": user_data.email,
+        "name": user_data.name,
+        "password": hash_password(user_data.password),
+        "role": role,
+        "phone": user_data.phone,
+        "created_at": datetime.now(timezone.utc)
+    }
     
-    _ = await db.status_checks.insert_one(doc)
-    return status_obj
+    result = await db.users.insert_one(user_dict)
+    user_dict['id'] = str(result.inserted_id)
+    
+    return UserResponse(
+        id=user_dict['id'],
+        email=user_dict['email'],
+        name=user_dict['name'],
+        role=user_dict['role'],
+        phone=user_dict['phone'],
+        created_at=user_dict['created_at']
+    )
 
-@api_router.get("/status", response_model=List[StatusCheck])
-async def get_status_checks():
-    # Exclude MongoDB's _id field from the query results
-    status_checks = await db.status_checks.find({}, {"_id": 0}).to_list(1000)
+@api_router.post("/auth/login", response_model=LoginResponse)
+async def login(login_data: LoginRequest):
+    user = await db.users.find_one({"email": login_data.email})
+    if not user or not verify_password(login_data.password, user['password']):
+        raise HTTPException(status_code=401, detail="البريد الإلكتروني أو كلمة المرور غير صحيحة")
     
-    # Convert ISO string timestamps back to datetime objects
-    for check in status_checks:
-        if isinstance(check['timestamp'], str):
-            check['timestamp'] = datetime.fromisoformat(check['timestamp'])
+    token = create_access_token(str(user['_id']), user['email'])
     
-    return status_checks
+    return LoginResponse(
+        access_token=token,
+        user=UserResponse(
+            id=str(user['_id']),
+            email=user['email'],
+            name=user['name'],
+            role=user['role'],
+            phone=user.get('phone'),
+            created_at=user['created_at']
+        )
+    )
 
-# Include the router in the main app
+@api_router.get("/auth/me", response_model=UserResponse)
+async def get_me(user: dict = Depends(get_current_user)):
+    return UserResponse(
+        id=str(user['_id']),
+        email=user['email'],
+        name=user['name'],
+        role=user['role'],
+        phone=user.get('phone'),
+        created_at=user['created_at']
+    )
+
+# ==================== Settings Routes ====================
+
+@api_router.get("/settings")
+async def get_settings(user: dict = Depends(get_current_user)):
+    settings = await db.settings.find({}, {"_id": 0}).to_list(1000)
+    return {s['key']: s['value'] for s in settings}
+
+@api_router.put("/settings/{key}")
+async def update_setting(key: str, setting: SettingBase, user: dict = Depends(get_current_admin)):
+    await db.settings.update_one(
+        {"key": key},
+        {"$set": {"key": key, "value": setting.value}},
+        upsert=True
+    )
+    return {"message": "تم تحديث الإعدادات", "key": key, "value": setting.value}
+
+# ==================== Clients Routes ====================
+
+@api_router.get("/clients", response_model=List[ClientResponse])
+async def get_clients(user: dict = Depends(get_current_user)):
+    query = {} if user['role'] == 'admin' else {"created_by": str(user['_id'])}
+    clients = await db.clients.find(query).to_list(1000)
+    return [
+        ClientResponse(
+            id=str(c['_id']),
+            name=c['name'],
+            phone=c.get('phone'),
+            email=c.get('email'),
+            address=c.get('address'),
+            created_by=c['created_by'],
+            created_at=c['created_at']
+        ) for c in clients
+    ]
+
+@api_router.post("/clients", response_model=ClientResponse)
+async def create_client(client_data: ClientCreate, user: dict = Depends(get_current_user)):
+    client_dict = client_data.model_dump()
+    client_dict['created_by'] = str(user['_id'])
+    client_dict['created_at'] = datetime.now(timezone.utc)
+    
+    result = await db.clients.insert_one(client_dict)
+    client_dict['id'] = str(result.inserted_id)
+    
+    return ClientResponse(**client_dict)
+
+@api_router.get("/clients/{client_id}", response_model=ClientResponse)
+async def get_client(client_id: str, user: dict = Depends(get_current_user)):
+    client = await db.clients.find_one({"_id": ObjectId(client_id)})
+    if not client:
+        raise HTTPException(status_code=404, detail="العميل غير موجود")
+    
+    return ClientResponse(
+        id=str(client['_id']),
+        name=client['name'],
+        phone=client.get('phone'),
+        email=client.get('email'),
+        address=client.get('address'),
+        created_by=client['created_by'],
+        created_at=client['created_at']
+    )
+
+@api_router.put("/clients/{client_id}", response_model=ClientResponse)
+async def update_client(client_id: str, client_data: ClientCreate, user: dict = Depends(get_current_user)):
+    client = await db.clients.find_one({"_id": ObjectId(client_id)})
+    if not client:
+        raise HTTPException(status_code=404, detail="العميل غير موجود")
+    
+    if user['role'] != 'admin' and client['created_by'] != str(user['_id']):
+        raise HTTPException(status_code=403, detail="ليس لديك صلاحية لتعديل هذا العميل")
+    
+    await db.clients.update_one(
+        {"_id": ObjectId(client_id)},
+        {"$set": client_data.model_dump()}
+    )
+    
+    updated_client = await db.clients.find_one({"_id": ObjectId(client_id)})
+    return ClientResponse(
+        id=str(updated_client['_id']),
+        name=updated_client['name'],
+        phone=updated_client.get('phone'),
+        email=updated_client.get('email'),
+        address=updated_client.get('address'),
+        created_by=updated_client['created_by'],
+        created_at=updated_client['created_at']
+    )
+
+@api_router.delete("/clients/{client_id}")
+async def delete_client(client_id: str, user: dict = Depends(get_current_admin)):
+    result = await db.clients.delete_one({"_id": ObjectId(client_id)})
+    if result.deleted_count == 0:
+        raise HTTPException(status_code=404, detail="العميل غير موجود")
+    return {"message": "تم حذف العميل"}
+
+# ==================== Categories Routes ====================
+
+@api_router.get("/categories", response_model=List[CategoryResponse])
+async def get_categories(user: dict = Depends(get_current_user)):
+    categories = await db.categories.find({}).to_list(1000)
+    return [
+        CategoryResponse(
+            id=str(c['_id']),
+            name=c['name'],
+            type=c['type'],
+            parent_id=c.get('parent_id'),
+            created_at=c['created_at']
+        ) for c in categories
+    ]
+
+@api_router.post("/categories", response_model=CategoryResponse)
+async def create_category(category_data: CategoryCreate, user: dict = Depends(get_current_admin)):
+    category_dict = category_data.model_dump()
+    category_dict['created_at'] = datetime.now(timezone.utc)
+    
+    result = await db.categories.insert_one(category_dict)
+    category_dict['id'] = str(result.inserted_id)
+    
+    return CategoryResponse(**category_dict)
+
+@api_router.delete("/categories/{category_id}")
+async def delete_category(category_id: str, user: dict = Depends(get_current_admin)):
+    result = await db.categories.delete_one({"_id": ObjectId(category_id)})
+    if result.deleted_count == 0:
+        raise HTTPException(status_code=404, detail="الفئة غير موجودة")
+    return {"message": "تم حذف الفئة"}
+
+# ==================== Operations Routes ====================
+
+@api_router.get("/operations", response_model=List[OperationResponse])
+async def get_operations(user: dict = Depends(get_current_user)):
+    query = {} if user['role'] == 'admin' else {"created_by": str(user['_id'])}
+    operations = await db.operations.find(query).sort("created_at", -1).to_list(1000)
+    
+    return [
+        OperationResponse(
+            id=str(op['_id']),
+            code=op['code'],
+            client_id=op['client_id'],
+            type=op['type'],
+            channel=op['channel'],
+            status=op['status'],
+            total_amount=op['total_amount'],
+            cost=op['cost'],
+            other_expenses=op['other_expenses'],
+            advance_payment=op['advance_payment'],
+            notes=op.get('notes'),
+            attachments=op.get('attachments', []),
+            net_profit=op['total_amount'] - op['cost'] - op['other_expenses'],
+            created_by=op['created_by'],
+            created_at=op['created_at'],
+            updated_at=op['updated_at']
+        ) for op in operations
+    ]
+
+@api_router.post("/operations", response_model=OperationResponse)
+async def create_operation(operation_data: OperationCreate, user: dict = Depends(get_current_user)):
+    operation_dict = operation_data.model_dump()
+    operation_dict['code'] = generate_operation_code()
+    operation_dict['created_by'] = str(user['_id'])
+    operation_dict['created_at'] = datetime.now(timezone.utc)
+    operation_dict['updated_at'] = datetime.now(timezone.utc)
+    
+    result = await db.operations.insert_one(operation_dict)
+    operation_dict['id'] = str(result.inserted_id)
+    operation_dict['net_profit'] = operation_dict['total_amount'] - operation_dict['cost'] - operation_dict['other_expenses']
+    
+    return OperationResponse(**operation_dict)
+
+@api_router.get("/operations/{operation_id}", response_model=OperationResponse)
+async def get_operation(operation_id: str, user: dict = Depends(get_current_user)):
+    operation = await db.operations.find_one({"_id": ObjectId(operation_id)})
+    if not operation:
+        raise HTTPException(status_code=404, detail="العملية غير موجودة")
+    
+    if user['role'] != 'admin' and operation['created_by'] != str(user['_id']):
+        raise HTTPException(status_code=403, detail="ليس لديك صلاحية لعرض هذه العملية")
+    
+    return OperationResponse(
+        id=str(operation['_id']),
+        code=operation['code'],
+        client_id=operation['client_id'],
+        type=operation['type'],
+        channel=operation['channel'],
+        status=operation['status'],
+        total_amount=operation['total_amount'],
+        cost=operation['cost'],
+        other_expenses=operation['other_expenses'],
+        advance_payment=operation['advance_payment'],
+        notes=operation.get('notes'),
+        attachments=operation.get('attachments', []),
+        net_profit=operation['total_amount'] - operation['cost'] - operation['other_expenses'],
+        created_by=operation['created_by'],
+        created_at=operation['created_at'],
+        updated_at=operation['updated_at']
+    )
+
+@api_router.put("/operations/{operation_id}", response_model=OperationResponse)
+async def update_operation(operation_id: str, operation_data: OperationUpdate, user: dict = Depends(get_current_user)):
+    operation = await db.operations.find_one({"_id": ObjectId(operation_id)})
+    if not operation:
+        raise HTTPException(status_code=404, detail="العملية غير موجودة")
+    
+    if user['role'] != 'admin' and operation['created_by'] != str(user['_id']):
+        raise HTTPException(status_code=403, detail="ليس لديك صلاحية لتعديل هذه العملية")
+    
+    update_dict = {k: v for k, v in operation_data.model_dump().items() if v is not None}
+    update_dict['updated_at'] = datetime.now(timezone.utc)
+    
+    await db.operations.update_one(
+        {"_id": ObjectId(operation_id)},
+        {"$set": update_dict}
+    )
+    
+    updated_operation = await db.operations.find_one({"_id": ObjectId(operation_id)})
+    return OperationResponse(
+        id=str(updated_operation['_id']),
+        code=updated_operation['code'],
+        client_id=updated_operation['client_id'],
+        type=updated_operation['type'],
+        channel=updated_operation['channel'],
+        status=updated_operation['status'],
+        total_amount=updated_operation['total_amount'],
+        cost=updated_operation['cost'],
+        other_expenses=updated_operation['other_expenses'],
+        advance_payment=updated_operation['advance_payment'],
+        notes=updated_operation.get('notes'),
+        attachments=updated_operation.get('attachments', []),
+        net_profit=updated_operation['total_amount'] - updated_operation['cost'] - updated_operation['other_expenses'],
+        created_by=updated_operation['created_by'],
+        created_at=updated_operation['created_at'],
+        updated_at=updated_operation['updated_at']
+    )
+
+@api_router.put("/operations/{operation_id}/status")
+async def update_operation_status(operation_id: str, status_data: StatusUpdate, user: dict = Depends(get_current_user)):
+    operation = await db.operations.find_one({"_id": ObjectId(operation_id)})
+    if not operation:
+        raise HTTPException(status_code=404, detail="العملية غير موجودة")
+    
+    if user['role'] != 'admin' and operation['created_by'] != str(user['_id']):
+        raise HTTPException(status_code=403, detail="ليس لديك صلاحية لتعديل هذه العملية")
+    
+    await db.operations.update_one(
+        {"_id": ObjectId(operation_id)},
+        {"$set": {"status": status_data.status, "updated_at": datetime.now(timezone.utc)}}
+    )
+    
+    return {"message": "تم تحديث حالة العملية", "status": status_data.status}
+
+@api_router.delete("/operations/{operation_id}")
+async def delete_operation(operation_id: str, user: dict = Depends(get_current_admin)):
+    result = await db.operations.delete_one({"_id": ObjectId(operation_id)})
+    if result.deleted_count == 0:
+        raise HTTPException(status_code=404, detail="العملية غير موجودة")
+    
+    # Delete associated line items
+    await db.line_items.delete_many({"operation_id": operation_id})
+    
+    return {"message": "تم حذف العملية"}
+
+# ==================== Line Items Routes ====================
+
+@api_router.get("/operations/{operation_id}/items", response_model=List[LineItemResponse])
+async def get_line_items(operation_id: str, user: dict = Depends(get_current_user)):
+    # Verify operation access
+    operation = await db.operations.find_one({"_id": ObjectId(operation_id)})
+    if not operation:
+        raise HTTPException(status_code=404, detail="العملية غير موجودة")
+    
+    if user['role'] != 'admin' and operation['created_by'] != str(user['_id']):
+        raise HTTPException(status_code=403, detail="ليس لديك صلاحية لعرض بنود هذه العملية")
+    
+    items = await db.line_items.find({"operation_id": operation_id}).to_list(1000)
+    return [
+        LineItemResponse(
+            id=str(item['_id']),
+            operation_id=item['operation_id'],
+            name=item['name'],
+            amount=item['amount'],
+            cost=item['cost']
+        ) for item in items
+    ]
+
+@api_router.post("/operations/{operation_id}/items", response_model=LineItemResponse)
+async def create_line_item(operation_id: str, item_data: LineItemCreate, user: dict = Depends(get_current_user)):
+    # Verify operation access
+    operation = await db.operations.find_one({"_id": ObjectId(operation_id)})
+    if not operation:
+        raise HTTPException(status_code=404, detail="العملية غير موجودة")
+    
+    if user['role'] != 'admin' and operation['created_by'] != str(user['_id']):
+        raise HTTPException(status_code=403, detail="ليس لديك صلاحية لإضافة بنود لهذه العملية")
+    
+    item_dict = item_data.model_dump()
+    item_dict['operation_id'] = operation_id
+    
+    result = await db.line_items.insert_one(item_dict)
+    item_dict['id'] = str(result.inserted_id)
+    
+    # Recalculate operation totals
+    items = await db.line_items.find({"operation_id": operation_id}).to_list(1000)
+    total_amount = sum(item['amount'] for item in items)
+    total_cost = sum(item['cost'] for item in items)
+    
+    await db.operations.update_one(
+        {"_id": ObjectId(operation_id)},
+        {"$set": {"total_amount": total_amount, "cost": total_cost, "updated_at": datetime.now(timezone.utc)}}
+    )
+    
+    return LineItemResponse(**item_dict)
+
+@api_router.put("/operations/{operation_id}/items/{item_id}", response_model=LineItemResponse)
+async def update_line_item(operation_id: str, item_id: str, item_data: LineItemCreate, user: dict = Depends(get_current_user)):
+    # Verify operation access
+    operation = await db.operations.find_one({"_id": ObjectId(operation_id)})
+    if not operation:
+        raise HTTPException(status_code=404, detail="العملية غير موجودة")
+    
+    if user['role'] != 'admin' and operation['created_by'] != str(user['_id']):
+        raise HTTPException(status_code=403, detail="ليس لديك صلاحية لتعديل بنود هذه العملية")
+    
+    item = await db.line_items.find_one({"_id": ObjectId(item_id), "operation_id": operation_id})
+    if not item:
+        raise HTTPException(status_code=404, detail="البند غير موجود")
+    
+    await db.line_items.update_one(
+        {"_id": ObjectId(item_id)},
+        {"$set": item_data.model_dump()}
+    )
+    
+    # Recalculate operation totals
+    items = await db.line_items.find({"operation_id": operation_id}).to_list(1000)
+    total_amount = sum(item['amount'] for item in items)
+    total_cost = sum(item['cost'] for item in items)
+    
+    await db.operations.update_one(
+        {"_id": ObjectId(operation_id)},
+        {"$set": {"total_amount": total_amount, "cost": total_cost, "updated_at": datetime.now(timezone.utc)}}
+    )
+    
+    updated_item = await db.line_items.find_one({"_id": ObjectId(item_id)})
+    return LineItemResponse(
+        id=str(updated_item['_id']),
+        operation_id=updated_item['operation_id'],
+        name=updated_item['name'],
+        amount=updated_item['amount'],
+        cost=updated_item['cost']
+    )
+
+@api_router.delete("/operations/{operation_id}/items/{item_id}")
+async def delete_line_item(operation_id: str, item_id: str, user: dict = Depends(get_current_user)):
+    # Verify operation access
+    operation = await db.operations.find_one({"_id": ObjectId(operation_id)})
+    if not operation:
+        raise HTTPException(status_code=404, detail="العملية غير موجودة")
+    
+    if user['role'] != 'admin' and operation['created_by'] != str(user['_id']):
+        raise HTTPException(status_code=403, detail="ليس لديك صلاحية لحذف بنود هذه العملية")
+    
+    result = await db.line_items.delete_one({"_id": ObjectId(item_id), "operation_id": operation_id})
+    if result.deleted_count == 0:
+        raise HTTPException(status_code=404, detail="البند غير موجود")
+    
+    # Recalculate operation totals
+    items = await db.line_items.find({"operation_id": operation_id}).to_list(1000)
+    total_amount = sum(item['amount'] for item in items)
+    total_cost = sum(item['cost'] for item in items)
+    
+    await db.operations.update_one(
+        {"_id": ObjectId(operation_id)},
+        {"$set": {"total_amount": total_amount, "cost": total_cost, "updated_at": datetime.now(timezone.utc)}}
+    )
+    
+    return {"message": "تم حذف البند"}
+
+# ==================== Dashboard Routes ====================
+
+@api_router.get("/dashboard/stats", response_model=DashboardStats)
+async def get_dashboard_stats(user: dict = Depends(get_current_user)):
+    query = {} if user['role'] == 'admin' else {"created_by": str(user['_id'])}
+    
+    # Get operations
+    operations = await db.operations.find(query).to_list(10000)
+    
+    # Calculate stats
+    total_operations = len(operations)
+    new_operations = sum(1 for op in operations if op['status'] == 'جديدة')
+    in_progress_operations = sum(1 for op in operations if op['status'] == 'قيد التنفيذ')
+    completed_operations = sum(1 for op in operations if op['status'] == 'مكتملة')
+    incomplete_operations = sum(1 for op in operations if op['status'] == 'غير مكتملة')
+    
+    # Calculate monthly profit (current month)
+    now = datetime.now(timezone.utc)
+    month_start = now.replace(day=1, hour=0, minute=0, second=0, microsecond=0)
+    monthly_operations = [op for op in operations if op['created_at'] >= month_start]
+    
+    monthly_revenue = sum(op['total_amount'] for op in monthly_operations)
+    monthly_profit = sum(op['total_amount'] - op['cost'] - op['other_expenses'] for op in monthly_operations)
+    
+    return DashboardStats(
+        total_operations=total_operations,
+        new_operations=new_operations,
+        in_progress_operations=in_progress_operations,
+        completed_operations=completed_operations,
+        incomplete_operations=incomplete_operations,
+        monthly_profit=monthly_profit,
+        monthly_revenue=monthly_revenue
+    )
+
+# ==================== Invoice & WhatsApp Routes ====================
+
+@api_router.get("/operations/{operation_id}/invoice")
+async def get_operation_invoice(operation_id: str, user: dict = Depends(get_current_user)):
+    operation = await db.operations.find_one({"_id": ObjectId(operation_id)})
+    if not operation:
+        raise HTTPException(status_code=404, detail="العملية غير موجودة")
+    
+    if user['role'] != 'admin' and operation['created_by'] != str(user['_id']):
+        raise HTTPException(status_code=403, detail="ليس لديك صلاحية لعرض فاتورة هذه العملية")
+    
+    # Get client
+    client = await db.clients.find_one({"_id": ObjectId(operation['client_id'])})
+    
+    # Get line items
+    line_items = await db.line_items.find({"operation_id": operation_id}).to_list(1000)
+    
+    # Get settings
+    settings_list = await db.settings.find({}).to_list(1000)
+    settings = {s['key']: s['value'] for s in settings_list}
+    
+    return {
+        "operation": {
+            "code": operation['code'],
+            "type": operation['type'],
+            "channel": operation['channel'],
+            "status": operation['status'],
+            "total_amount": operation['total_amount'],
+            "advance_payment": operation['advance_payment'],
+            "remaining": operation['total_amount'] - operation['advance_payment'],
+            "created_at": operation['created_at'].isoformat()
+        },
+        "client": {
+            "name": client['name'],
+            "phone": client.get('phone'),
+            "email": client.get('email'),
+            "address": client.get('address')
+        },
+        "line_items": [
+            {"name": item['name'], "amount": item['amount']} for item in line_items
+        ],
+        "settings": settings
+    }
+
+@api_router.get("/operations/{operation_id}/whatsapp-link")
+async def get_whatsapp_link(operation_id: str, user: dict = Depends(get_current_user)):
+    operation = await db.operations.find_one({"_id": ObjectId(operation_id)})
+    if not operation:
+        raise HTTPException(status_code=404, detail="العملية غير موجودة")
+    
+    if user['role'] != 'admin' and operation['created_by'] != str(user['_id']):
+        raise HTTPException(status_code=403, detail="ليس لديك صلاحية لإرسال رسالة واتساب لهذه العملية")
+    
+    # Get client
+    client = await db.clients.find_one({"_id": ObjectId(operation['client_id'])})
+    if not client or not client.get('phone'):
+        raise HTTPException(status_code=400, detail="رقم هاتف العميل غير متوفر")
+    
+    # Get template from settings
+    template_setting = await db.settings.find_one({"key": "whatsapp_template"})
+    template = template_setting['value'] if template_setting else "مرحباً {client_name}،\n\nرقم العملية: {operation_code}\nالمبلغ الإجمالي: {total_amount} SDG\nالدفعة المقدمة: {advance_payment} SDG\nالمتبقي: {remaining} SDG\n\nشكراً لتعاملكم معنا."
+    
+    # Replace variables
+    message = template.format(
+        client_name=client['name'],
+        operation_code=operation['code'],
+        total_amount=operation['total_amount'],
+        advance_payment=operation['advance_payment'],
+        remaining=operation['total_amount'] - operation['advance_payment']
+    )
+    
+    # Create WhatsApp link
+    phone = client['phone'].replace('+', '').replace(' ', '')
+    import urllib.parse
+    encoded_message = urllib.parse.quote(message)
+    whatsapp_link = f"https://wa.me/{phone}?text={encoded_message}"
+    
+    return {"whatsapp_link": whatsapp_link, "message": message, "phone": client['phone']}
+
+# Include router
 app.include_router(api_router)
 
+# CORS
 app.add_middleware(
     CORSMiddleware,
     allow_credentials=True,
@@ -76,13 +758,6 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
-
-# Configure logging
-logging.basicConfig(
-    level=logging.INFO,
-    format='%(asctime)s - %(name)s - %(levelname)s - %(message)s'
-)
-logger = logging.getLogger(__name__)
 
 @app.on_event("shutdown")
 async def shutdown_db_client():
