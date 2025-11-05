@@ -311,6 +311,11 @@ async def get_clients(user: dict = Depends(get_current_user)):
 @api_router.post("/clients", response_model=ClientResponse)
 async def create_client(client_data: ClientCreate, user: dict = Depends(get_current_user)):
     client_dict = client_data.model_dump()
+    
+    # Format phone number
+    if client_dict.get('phone'):
+        client_dict['phone'] = format_phone_number(client_dict['phone'])
+    
     client_dict['created_by'] = str(user['_id'])
     client_dict['created_at'] = datetime.now(timezone.utc)
     
