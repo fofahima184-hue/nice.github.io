@@ -10,7 +10,7 @@ import Operations from '@/pages/Operations';
 import OperationDetailsFinal from '@/pages/OperationDetailsFinal';
 import NewOperation from '@/pages/NewOperation';
 import ClientsEnhanced from '@/pages/ClientsEnhanced';
-import SettingsEnhanced from '@/pages/SettingsEnhanced';
+import SettingsFinal from '@/pages/SettingsFinal';
 import Invoice from '@/pages/Invoice';
 import '@/App.css';
 
