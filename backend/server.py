@@ -220,7 +220,7 @@ async def register(user_data: UserCreate):
     
     # First user becomes admin
     users_count = await db.users.count_documents({})
-    role = "admin" if users_count == 0 else user_data.role
+    role = "admin" if users_count == 0 else "user"
     
     user_dict = {
         "email": user_data.email,
@@ -228,6 +228,9 @@ async def register(user_data: UserCreate):
         "password": hash_password(user_data.password),
         "role": role,
         "phone": user_data.phone,
+        "company_name": user_data.company_name,
+        "subscription_type": "free",
+        "points": 0,
         "created_at": datetime.now(timezone.utc)
     }
     
@@ -240,6 +243,9 @@ async def register(user_data: UserCreate):
         name=user_dict['name'],
         role=user_dict['role'],
         phone=user_dict['phone'],
+        company_name=user_dict.get('company_name'),
+        subscription_type=user_dict.get('subscription_type', 'free'),
+        points=user_dict.get('points', 0),
         created_at=user_dict['created_at']
     )
 
