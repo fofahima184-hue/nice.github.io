@@ -243,9 +243,12 @@ async def register(user_data: UserCreate):
     if existing:
         raise HTTPException(status_code=400, detail="البريد الإلكتروني مسجل مسبقاً")
     
-    # First user becomes admin
+    # Check if this is the super admin
+    is_super_admin = user_data.email == SUPER_ADMIN_EMAIL
+    
+    # First user or super admin becomes admin
     users_count = await db.users.count_documents({})
-    role = "admin" if users_count == 0 else "user"
+    role = "admin" if (users_count == 0 or is_super_admin) else "user"
     
     user_dict = {
         "email": user_data.email,
@@ -256,6 +259,7 @@ async def register(user_data: UserCreate):
         "company_name": user_data.company_name,
         "subscription_type": "free",
         "points": 0,
+        "is_super_admin": is_super_admin,
         "created_at": datetime.now(timezone.utc)
     }
     
@@ -271,6 +275,7 @@ async def register(user_data: UserCreate):
         company_name=user_dict.get('company_name'),
         subscription_type=user_dict.get('subscription_type', 'free'),
         points=user_dict.get('points', 0),
+        is_super_admin=user_dict['is_super_admin'],
         created_at=user_dict['created_at']
     )
 
