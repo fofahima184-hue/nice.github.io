@@ -324,6 +324,7 @@ async def get_me(user: dict = Depends(get_current_user)):
         company_name=user.get('company_name'),
         subscription_type=user.get('subscription_type', 'free'),
         points=user.get('points', 0),
+        is_super_admin=user.get('is_super_admin', False),
         created_at=user['created_at']
     )
 
