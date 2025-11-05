@@ -53,8 +53,9 @@ const Navbar = ({ user }) => {
             <NavButton testId="nav-operations-btn" path="/operations" icon={FileText} label="العمليات" />
             <NavButton testId="nav-clients-btn" path="/clients" icon={Users} label="العملاء" />
             {user.role === 'admin' && (
-              <NavButton testId="nav-settings-btn" path="/settings" icon={Settings} label="الإعدادات" />
+              <NavButton testId="nav-users-btn" path="/users" icon={UserCircle} label="المستخدمون" />
             )}
+            <NavButton testId="nav-settings-btn" path="/settings" icon={Settings} label="الإعدادات" />
             <Button data-testid="nav-logout-btn" variant="ghost" onClick={handleLogout} className="flex items-center gap-2 text-red-600">
               <LogOut className="h-4 w-4" />
               <span className="hidden sm:inline">خروج</span>
