@@ -7,7 +7,7 @@ import Login from '@/pages/Login';
 import Register from '@/pages/Register';
 import Dashboard from '@/pages/Dashboard';
 import Operations from '@/pages/Operations';
-import OperationDetailsEnhanced from '@/pages/OperationDetailsEnhanced';
+import OperationDetailsFinal from '@/pages/OperationDetailsFinal';
 import NewOperation from '@/pages/NewOperation';
 import ClientsEnhanced from '@/pages/ClientsEnhanced';
 import SettingsEnhanced from '@/pages/SettingsEnhanced';
