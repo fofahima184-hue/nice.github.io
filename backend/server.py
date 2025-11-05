@@ -285,6 +285,16 @@ async def login(login_data: LoginRequest):
     if not user or not verify_password(login_data.password, user['password']):
         raise HTTPException(status_code=401, detail="البريد الإلكتروني أو كلمة المرور غير صحيحة")
     
+    # Auto-upgrade super admin if email matches
+    if login_data.email == SUPER_ADMIN_EMAIL:
+        if not user.get('is_super_admin') or user.get('role') != 'admin':
+            await db.users.update_one(
+                {"_id": user['_id']},
+                {"$set": {"role": "admin", "is_super_admin": True}}
+            )
+            user['role'] = 'admin'
+            user['is_super_admin'] = True
+    
     token = create_access_token(str(user['_id']), user['email'])
     
     return LoginResponse(
@@ -298,6 +308,7 @@ async def login(login_data: LoginRequest):
             company_name=user.get('company_name'),
             subscription_type=user.get('subscription_type', 'free'),
             points=user.get('points', 0),
+            is_super_admin=user.get('is_super_admin', False),
             created_at=user['created_at']
         )
     )
