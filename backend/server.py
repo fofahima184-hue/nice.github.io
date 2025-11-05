@@ -42,8 +42,11 @@ logger = logging.getLogger(__name__)
 class UserBase(BaseModel):
     email: EmailStr
     name: str
-    role: str = "agent"  # admin or agent
+    role: str = "user"  # user or admin
     phone: Optional[str] = None
+    company_name: Optional[str] = None
+    subscription_type: str = "free"  # free, basic, premium
+    points: int = 0
 
 class UserCreate(UserBase):
     password: str
@@ -51,6 +54,13 @@ class UserCreate(UserBase):
 class UserResponse(UserBase):
     id: str
     created_at: datetime
+
+class UserUpdate(BaseModel):
+    name: Optional[str] = None
+    phone: Optional[str] = None
+    company_name: Optional[str] = None
+    subscription_type: Optional[str] = None
+    points: Optional[int] = None
 
 class LoginRequest(BaseModel):
     email: EmailStr
