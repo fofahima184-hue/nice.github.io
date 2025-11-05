@@ -1,7 +1,7 @@
 import React from 'react';
 import { useNavigate, useLocation } from 'react-router-dom';
 import { Button } from '@/components/ui/button';
-import { Home, FileText, Users, Settings, LogOut } from 'lucide-react';
+import { Home, FileText, Users, Settings, LogOut, UserCircle } from 'lucide-react';
 import { toast } from 'sonner';
 
 const Navbar = ({ user }) => {
