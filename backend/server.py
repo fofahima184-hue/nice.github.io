@@ -121,6 +121,20 @@ class LineItemResponse(LineItemBase):
     id: str
     operation_id: str
 
+class PaymentBase(BaseModel):
+    amount: float
+    method: str = "نقدي"  # نقدي, تحويل, شيك
+    date: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
+    note: Optional[str] = None
+
+class PaymentCreate(PaymentBase):
+    pass
+
+class PaymentResponse(PaymentBase):
+    id: str
+    operation_id: str
+    created_at: datetime
+
 class OperationBase(BaseModel):
     client_id: str
     type: str  # وارد or صادر
