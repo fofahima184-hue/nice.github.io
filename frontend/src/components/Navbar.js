@@ -41,7 +41,9 @@ const Navbar = ({ user }) => {
             </div>
             <div>
               <h1 className="text-xl font-bold" style={{ color: '#1e40af' }}>دفتر المخلّص</h1>
-              <p className="text-xs text-gray-600">{user.name} ({user.role === 'admin' ? 'مدير' : 'مخلّص'})</p>
+              <p className="text-xs text-gray-600">
+                {user.name} ({user.role === 'admin' ? 'مدير' : 'مستخدم'})
+              </p>
             </div>
           </div>
 
