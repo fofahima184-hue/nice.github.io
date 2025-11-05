@@ -54,6 +54,7 @@ class UserBase(BaseModel):
     company_name: Optional[str] = None
     subscription_type: str = "free"  # free, basic, premium
     points: int = 0
+    is_super_admin: bool = False
 
 class UserCreate(UserBase):
     password: str
@@ -68,6 +69,7 @@ class UserUpdate(BaseModel):
     company_name: Optional[str] = None
     subscription_type: Optional[str] = None
     points: Optional[int] = None
+    role: Optional[str] = None
 
 class LoginRequest(BaseModel):
     email: EmailStr
