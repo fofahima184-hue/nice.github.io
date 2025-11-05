@@ -265,6 +265,9 @@ async def login(login_data: LoginRequest):
             name=user['name'],
             role=user['role'],
             phone=user.get('phone'),
+            company_name=user.get('company_name'),
+            subscription_type=user.get('subscription_type', 'free'),
+            points=user.get('points', 0),
             created_at=user['created_at']
         )
     )
