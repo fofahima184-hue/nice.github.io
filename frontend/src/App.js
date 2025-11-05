@@ -124,7 +124,7 @@ function App() {
             path="/settings"
             element={
               <ProtectedRoute>
-                <Settings user={user} />
+                <SettingsEnhanced user={user} />
               </ProtectedRoute>
             }
           />
