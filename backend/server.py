@@ -916,6 +916,63 @@ async def get_whatsapp_link(operation_id: str, user: dict = Depends(get_current_
     
     return {"whatsapp_link": whatsapp_link, "message": message, "phone": client['phone']}
 
+# ==================== File Upload Routes ====================
+
+@api_router.post("/upload")
+async def upload_file(file: UploadFile = File(...), user: dict = Depends(get_current_user)):
+    """Upload file and return URL."""
+    try:
+        # Generate unique filename
+        file_ext = Path(file.filename).suffix
+        unique_filename = f"{uuid.uuid4()}{file_ext}"
+        file_path = UPLOAD_DIR / unique_filename
+        
+        # Save file
+        with open(file_path, "wb") as buffer:
+            shutil.copyfileobj(file.file, buffer)
+        
+        # Return URL
+        file_url = f"/uploads/{unique_filename}"
+        return {"url": file_url, "filename": file.filename}
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"فشل رفع الملف: {str(e)}")
+
+@api_router.post("/operations/{operation_id}/upload-attachment")
+async def upload_operation_attachment(
+    operation_id: str,
+    file: UploadFile = File(...),
+    user: dict = Depends(get_current_user)
+):
+    """Upload attachment for operation."""
+    # Verify operation access
+    operation = await db.operations.find_one({"_id": ObjectId(operation_id)})
+    if not operation:
+        raise HTTPException(status_code=404, detail="العملية غير موجودة")
+    
+    if user['role'] != 'admin' and operation['created_by'] != str(user['_id']):
+        raise HTTPException(status_code=403, detail="ليس لديك صلاحية لرفع مرفقات لهذه العملية")
+    
+    try:
+        # Generate unique filename
+        file_ext = Path(file.filename).suffix
+        unique_filename = f"{uuid.uuid4()}{file_ext}"
+        file_path = UPLOAD_DIR / unique_filename
+        
+        # Save file
+        with open(file_path, "wb") as buffer:
+            shutil.copyfileobj(file.file, buffer)
+        
+        # Update operation attachments
+        file_url = f"/uploads/{unique_filename}"
+        await db.operations.update_one(
+            {"_id": ObjectId(operation_id)},
+            {"$push": {"attachments": file_url}}
+        )
+        
+        return {"url": file_url, "filename": file.filename}
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"فشل رفع المرفق: {str(e)}")
+
 # Include router
 app.include_router(api_router)
 
