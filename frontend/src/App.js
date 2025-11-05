@@ -9,8 +9,8 @@ import Dashboard from '@/pages/Dashboard';
 import Operations from '@/pages/Operations';
 import OperationDetails from '@/pages/OperationDetails';
 import NewOperation from '@/pages/NewOperation';
-import Clients from '@/pages/Clients';
-import Settings from '@/pages/Settings';
+import ClientsEnhanced from '@/pages/ClientsEnhanced';
+import SettingsEnhanced from '@/pages/SettingsEnhanced';
 import Invoice from '@/pages/Invoice';
 import '@/App.css';
 
