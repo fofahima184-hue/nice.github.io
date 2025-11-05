@@ -116,7 +116,7 @@ function App() {
             path="/clients"
             element={
               <ProtectedRoute>
-                <Clients user={user} />
+                <ClientsEnhanced user={user} />
               </ProtectedRoute>
             }
           />
