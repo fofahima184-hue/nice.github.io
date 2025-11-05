@@ -832,10 +832,22 @@ async def get_users(user: dict = Depends(get_current_admin)):
 
 @api_router.put("/users/{user_id}", response_model=UserResponse)
 async def update_user(user_id: str, user_data: UserUpdate, admin: dict = Depends(get_current_admin)):
+    # Prevent editing super admin
+    target_user = await db.users.find_one({"_id": ObjectId(user_id)})
+    if not target_user:
+        raise HTTPException(status_code=404, detail="المستخدم غير موجود")
+    
+    if target_user.get('is_super_admin') and not admin.get('is_super_admin'):
+        raise HTTPException(status_code=403, detail="لا يمكن تعديل صلاحيات المدير الرئيسي")
+    
     update_dict = {k: v for k, v in user_data.model_dump().items() if v is not None}
     
     if not update_dict:
         raise HTTPException(status_code=400, detail="لا توجد بيانات للتحديث")
+    
+    # Prevent changing super admin status
+    if 'role' in update_dict and target_user.get('is_super_admin'):
+        del update_dict['role']
     
     await db.users.update_one(
         {"_id": ObjectId(user_id)},
@@ -843,8 +855,6 @@ async def update_user(user_id: str, user_data: UserUpdate, admin: dict = Depends
     )
     
     updated_user = await db.users.find_one({"_id": ObjectId(user_id)})
-    if not updated_user:
-        raise HTTPException(status_code=404, detail="المستخدم غير موجود")
     
     return UserResponse(
         id=str(updated_user['_id']),
@@ -855,8 +865,106 @@ async def update_user(user_id: str, user_data: UserUpdate, admin: dict = Depends
         company_name=updated_user.get('company_name'),
         subscription_type=updated_user.get('subscription_type', 'free'),
         points=updated_user.get('points', 0),
+        is_super_admin=updated_user.get('is_super_admin', False),
         created_at=updated_user['created_at']
     )
+
+@api_router.delete("/users/{user_id}")
+async def delete_user(user_id: str, admin: dict = Depends(get_current_admin)):
+    # Prevent deleting super admin
+    target_user = await db.users.find_one({"_id": ObjectId(user_id)})
+    if not target_user:
+        raise HTTPException(status_code=404, detail="المستخدم غير موجود")
+    
+    if target_user.get('is_super_admin'):
+        raise HTTPException(status_code=403, detail="لا يمكن حذف المدير الرئيسي")
+    
+    result = await db.users.delete_one({"_id": ObjectId(user_id)})
+    if result.deleted_count == 0:
+        raise HTTPException(status_code=404, detail="المستخدم غير موجود")
+    
+    return {"message": "تم حذف المستخدم"}
+
+# ==================== Payments Routes ====================
+
+@api_router.get("/operations/{operation_id}/payments", response_model=List[PaymentResponse])
+async def get_payments(operation_id: str, user: dict = Depends(get_current_user)):
+    # Verify operation access
+    operation = await db.operations.find_one({"_id": ObjectId(operation_id)})
+    if not operation:
+        raise HTTPException(status_code=404, detail="العملية غير موجودة")
+    
+    if user['role'] != 'admin' and operation['created_by'] != str(user['_id']):
+        raise HTTPException(status_code=403, detail="ليس لديك صلاحية لعرض دفعات هذه العملية")
+    
+    payments = await db.payments.find({"operation_id": operation_id}).sort("created_at", -1).to_list(1000)
+    
+    return [
+        PaymentResponse(
+            id=str(p['_id']),
+            operation_id=p['operation_id'],
+            amount=p['amount'],
+            method=p['method'],
+            date=p['date'],
+            note=p.get('note'),
+            created_at=p['created_at']
+        ) for p in payments
+    ]
+
+@api_router.post("/operations/{operation_id}/payments", response_model=PaymentResponse)
+async def add_payment(operation_id: str, payment_data: PaymentCreate, user: dict = Depends(get_current_user)):
+    # Verify operation access
+    operation = await db.operations.find_one({"_id": ObjectId(operation_id)})
+    if not operation:
+        raise HTTPException(status_code=404, detail="العملية غير موجودة")
+    
+    if user['role'] != 'admin' and operation['created_by'] != str(user['_id']):
+        raise HTTPException(status_code=403, detail="ليس لديك صلاحية لإضافة دفعات لهذه العملية")
+    
+    payment_dict = payment_data.model_dump()
+    payment_dict['operation_id'] = operation_id
+    payment_dict['created_at'] = datetime.now(timezone.utc)
+    
+    result = await db.payments.insert_one(payment_dict)
+    payment_dict['id'] = str(result.inserted_id)
+    
+    # Recalculate total payments
+    payments = await db.payments.find({"operation_id": operation_id}).to_list(1000)
+    total_paid = sum(p['amount'] for p in payments)
+    
+    # Update operation's advance_payment
+    await db.operations.update_one(
+        {"_id": ObjectId(operation_id)},
+        {"$set": {"advance_payment": total_paid, "updated_at": datetime.now(timezone.utc)}}
+    )
+    
+    return PaymentResponse(**payment_dict)
+
+@api_router.delete("/operations/{operation_id}/payments/{payment_id}")
+async def delete_payment(operation_id: str, payment_id: str, user: dict = Depends(get_current_user)):
+    # Verify operation access
+    operation = await db.operations.find_one({"_id": ObjectId(operation_id)})
+    if not operation:
+        raise HTTPException(status_code=404, detail="العملية غير موجودة")
+    
+    if user['role'] != 'admin' and operation['created_by'] != str(user['_id']):
+        raise HTTPException(status_code=403, detail="ليس لديك صلاحية لحذف دفعات من هذه العملية")
+    
+    result = await db.payments.delete_one({"_id": ObjectId(payment_id), "operation_id": operation_id})
+    if result.deleted_count == 0:
+        raise HTTPException(status_code=404, detail="الدفعة غير موجودة")
+    
+    # Recalculate total payments
+    payments = await db.payments.find({"operation_id": operation_id}).to_list(1000)
+    total_paid = sum(p['amount'] for p in payments)
+    
+    # Update operation's advance_payment
+    await db.operations.update_one(
+        {"_id": ObjectId(operation_id)},
+        {"$set": {"advance_payment": total_paid, "updated_at": datetime.now(timezone.utc)}}
+    )
+    
+    return {"message": "تم حذف الدفعة"}
 
 # ==================== Reports Routes ====================
 
