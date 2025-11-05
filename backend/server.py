@@ -72,9 +72,13 @@ class LoginResponse(BaseModel):
 
 class ClientBase(BaseModel):
     name: str
+    trade_name: Optional[str] = None
     phone: Optional[str] = None
     email: Optional[EmailStr] = None
     address: Optional[str] = None
+    commercial_register: Optional[str] = None
+    tax_number: Optional[str] = None
+    client_type: str = "individual"  # individual or company
 
 class ClientCreate(ClientBase):
     pass
