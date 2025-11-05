@@ -726,6 +726,137 @@ async def get_operation_invoice(operation_id: str, user: dict = Depends(get_curr
         "settings": settings
     }
 
+# ==================== Utility Functions ====================
+
+def format_phone_number(phone: str) -> str:
+    """Format phone number to E.164 format for Sudan."""
+    if not phone:
+        return phone
+    
+    # Remove spaces and special characters
+    phone = phone.replace(' ', '').replace('-', '').replace('(', '').replace(')', '')
+    
+    # Handle Sudan numbers
+    if phone.startswith('0'):
+        # Remove leading 0 and add +249
+        phone = '+249' + phone[1:]
+    elif phone.startswith('249'):
+        # Add + prefix
+        phone = '+' + phone
+    elif not phone.startswith('+'):
+        # Assume it's a Sudan number without country code
+        phone = '+249' + phone
+    
+    return phone
+
+# ==================== Users Management Routes (Admin Only) ====================
+
+@api_router.get("/users", response_model=List[UserResponse])
+async def get_users(user: dict = Depends(get_current_admin)):
+    users = await db.users.find({}).to_list(1000)
+    return [
+        UserResponse(
+            id=str(u['_id']),
+            email=u['email'],
+            name=u['name'],
+            role=u['role'],
+            phone=u.get('phone'),
+            company_name=u.get('company_name'),
+            subscription_type=u.get('subscription_type', 'free'),
+            points=u.get('points', 0),
+            created_at=u['created_at']
+        ) for u in users
+    ]
+
+@api_router.put("/users/{user_id}", response_model=UserResponse)
+async def update_user(user_id: str, user_data: UserUpdate, admin: dict = Depends(get_current_admin)):
+    update_dict = {k: v for k, v in user_data.model_dump().items() if v is not None}
+    
+    if not update_dict:
+        raise HTTPException(status_code=400, detail="لا توجد بيانات للتحديث")
+    
+    await db.users.update_one(
+        {"_id": ObjectId(user_id)},
+        {"$set": update_dict}
+    )
+    
+    updated_user = await db.users.find_one({"_id": ObjectId(user_id)})
+    if not updated_user:
+        raise HTTPException(status_code=404, detail="المستخدم غير موجود")
+    
+    return UserResponse(
+        id=str(updated_user['_id']),
+        email=updated_user['email'],
+        name=updated_user['name'],
+        role=updated_user['role'],
+        phone=updated_user.get('phone'),
+        company_name=updated_user.get('company_name'),
+        subscription_type=updated_user.get('subscription_type', 'free'),
+        points=updated_user.get('points', 0),
+        created_at=updated_user['created_at']
+    )
+
+# ==================== Reports Routes ====================
+
+@api_router.get("/reports/monthly")
+async def get_monthly_report(
+    year: int = None,
+    month: int = None,
+    user: dict = Depends(get_current_user)
+):
+    """Get monthly report for operations."""
+    if not year or not month:
+        now = datetime.now(timezone.utc)
+        year = now.year
+        month = now.month
+    
+    # Calculate month start and end
+    month_start = datetime(year, month, 1, tzinfo=timezone.utc)
+    if month == 12:
+        month_end = datetime(year + 1, 1, 1, tzinfo=timezone.utc)
+    else:
+        month_end = datetime(year, month + 1, 1, tzinfo=timezone.utc)
+    
+    query = {
+        "created_at": {"$gte": month_start, "$lt": month_end}
+    }
+    
+    if user['role'] != 'admin':
+        query["created_by"] = str(user['_id'])
+    
+    operations = await db.operations.find(query).to_list(10000)
+    
+    # Calculate statistics
+    total_operations = len(operations)
+    total_revenue = sum(op['total_amount'] for op in operations)
+    total_cost = sum(op['cost'] + op['other_expenses'] for op in operations)
+    total_profit = total_revenue - total_cost
+    
+    completed = sum(1 for op in operations if op['status'] == 'مكتملة')
+    in_progress = sum(1 for op in operations if op['status'] == 'قيد التنفيذ')
+    
+    return {
+        "period": f"{year}-{month:02d}",
+        "total_operations": total_operations,
+        "total_revenue": total_revenue,
+        "total_cost": total_cost,
+        "total_profit": total_profit,
+        "completed_operations": completed,
+        "in_progress_operations": in_progress,
+        "operations": [
+            {
+                "code": op['code'],
+                "type": op['type'],
+                "channel": op['channel'],
+                "status": op['status'],
+                "total_amount": op['total_amount'],
+                "cost": op['cost'],
+                "profit": op['total_amount'] - op['cost'] - op['other_expenses'],
+                "created_at": op['created_at'].isoformat()
+            } for op in operations
+        ]
+    }
+
 @api_router.get("/operations/{operation_id}/whatsapp-link")
 async def get_whatsapp_link(operation_id: str, user: dict = Depends(get_current_user)):
     operation = await db.operations.find_one({"_id": ObjectId(operation_id)})
