@@ -35,6 +35,11 @@ security = HTTPBearer()
 app = FastAPI(title="دفتر المخلّص API")
 api_router = APIRouter(prefix="/api")
 
+# Mount uploads directory for static file serving
+UPLOAD_DIR = Path("/app/backend/uploads")
+UPLOAD_DIR.mkdir(exist_ok=True)
+app.mount("/uploads", StaticFiles(directory=str(UPLOAD_DIR)), name="uploads")
+
 # Configure logging
 logging.basicConfig(level=logging.INFO, format='%(asctime)s - %(name)s - %(levelname)s - %(message)s')
 logger = logging.getLogger(__name__)
