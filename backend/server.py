@@ -691,7 +691,10 @@ async def get_dashboard_stats(user: dict = Depends(get_current_user)):
     # Calculate monthly profit (current month)
     now = datetime.now(timezone.utc)
     month_start = now.replace(day=1, hour=0, minute=0, second=0, microsecond=0)
-    monthly_operations = [op for op in operations if op['created_at'] >= month_start]
+    monthly_operations = [
+        op for op in operations 
+        if op['created_at'].replace(tzinfo=timezone.utc) >= month_start
+    ]
     
     monthly_revenue = sum(op['total_amount'] for op in monthly_operations)
     monthly_profit = sum(op['total_amount'] - op['cost'] - op['other_expenses'] for op in monthly_operations)
