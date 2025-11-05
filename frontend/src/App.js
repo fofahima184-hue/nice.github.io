@@ -108,7 +108,7 @@ function App() {
             path="/operations/:id"
             element={
               <ProtectedRoute>
-                <OperationDetailsEnhanced user={user} />
+                <OperationDetailsFinal user={user} />
               </ProtectedRoute>
             }
           />
